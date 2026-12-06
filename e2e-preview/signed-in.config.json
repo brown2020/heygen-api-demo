@@ -1,3 +1,4 @@
 {
-  "loginPath": "/"
+  "loginPath": "/",
+  "protectedRoutes": ["/profile", "/avatars", "/generate", "/payment-attempt", "/payment-success"]
 }

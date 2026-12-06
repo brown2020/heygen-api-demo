@@ -1,8 +1,10 @@
 name: Preview signed-in UI
 
-# Pre-main gate for apps with no signed-in server routes: signs in through the
-# real login form on this commit's Vercel preview and checks the user is still
-# signed in after a reload. Never skips.
+# Pre-main gate: on this commit's Vercel preview, checks signed-out visitors get
+# 401 from every proxy-protected route (and a forged session cookie is rejected),
+# then signs in through the real login form and checks signed-in-only pages and
+# an auth-gated server action, and that sign-out revokes access. Never skips;
+# fails on missing secrets, any 5xx, or 0 checks.
 
 on:
   push:
@@ -63,18 +65,23 @@ jobs:
           PREVIEW_URL: ${{ steps.preview.outputs.url }}
           E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
           E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
-          E2E_SITE_PASSWORD: ${{ secrets.E2E_SITE_PASSWORD }}
+          SMOKE_RESULTS_DIR: /tmp/pw/results
         run: |
           set -euo pipefail
+          echo "result=failure" >> "$GITHUB_OUTPUT"; echo "signed_in=0" >> "$GITHUB_OUTPUT"
           # Playwright is installed outside the app so the app's lockfile is untouched.
-          mkdir -p /tmp/pw && cp -r e2e-preview /tmp/pw/ && cd /tmp/pw
+          mkdir -p /tmp/pw && cp -r e2e-preview /tmp/pw/ && cd /tmp/pw && rm -rf "$SMOKE_RESULTS_DIR"
           npm init -y > /dev/null && npm i --no-audit --no-fund @playwright/test@1.65.2 > /dev/null
           npx playwright install --with-deps chromium > /dev/null
-          if npx playwright test -c e2e-preview/playwright.config.mjs; then
-            echo "result=success" >> "$GITHUB_OUTPUT"; echo "signed_in=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "result=failure" >> "$GITHUB_OUTPUT"; echo "signed_in=0" >> "$GITHUB_OUTPUT"; exit 1
-          fi
+          npx playwright test -c e2e-preview/playwright.config.mjs
+          # Both tests (signed-out and signed-in) must have written their check lists.
+          for t in signed-out signed-in; do
+            [ -s "$SMOKE_RESULTS_DIR/$t.json" ] || { echo "No results from the $t test" >&2; exit 1; }
+          done
+          count=$(jq -s 'map(length) | add // 0' "$SMOKE_RESULTS_DIR"/*.json)
+          [ "$count" -gt 0 ] || { echo "0 checks ran" >&2; exit 1; }
+          { echo "### Preview checks passed: $count"; jq -r '.[] | "- " + .' "$SMOKE_RESULTS_DIR"/signed-out.json "$SMOKE_RESULTS_DIR"/signed-in.json; } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "result=success" >> "$GITHUB_OUTPUT"; echo "signed_in=$count" >> "$GITHUB_OUTPUT"
       - name: Record the gate result on this commit
         if: always()
         env:
